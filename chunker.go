@@ -285,7 +285,11 @@ ChunkLoop:
 		}
 
 		firstFrame = false
-		pubChan <- data
+		select {
+		case pubChan <- data:
+		case <-chunker.stop:
+			break ChunkLoop
+		}
 	}
 
 	if ticker != nil {
@@ -303,6 +307,7 @@ ChunkLoop:
 func (chunker *Chunker) Stop() {
 	fmt.Printf("chunker[%s]: stopping\n", chunker.id)
 	close(chunker.stop)
+	chunker.cancel()
 }
 
 func (chunker *Chunker) Started() bool {
