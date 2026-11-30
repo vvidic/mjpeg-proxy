@@ -24,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -56,7 +57,7 @@ func startSource(source, username, password, proxyUrl string, digest bool, rate 
 	pubSub := NewPubSub(proxyUrl, chunker)
 	pubSub.Start()
 
-	fmt.Printf("chunker[%s]: serving from %s\n", proxyUrl, source)
+	slog.Info("serving", "chunker", proxyUrl, "source", source)
 	http.Handle(proxyUrl, pubSub)
 
 	return nil
@@ -70,7 +71,7 @@ func loadConfig(filename string) error {
 	defer func() {
 		err := file.Close()
 		if err != nil {
-			fmt.Printf("config: file close failed for %s: %s\n", file.Name(), err)
+			slog.Error("file close failed", "config", file.Name(), "err", err)
 		}
 	}()
 
@@ -131,7 +132,7 @@ func listenAndServe(addr string) error {
 		return err
 	}
 
-	fmt.Printf("server: starting on address %s\n", addr)
+	slog.Info("starting", "server", addr)
 	server := &http.Server{
 		ConnState: connStateEvent,
 	}
@@ -165,13 +166,13 @@ func main() {
 		err = startSource(*source, *username, *password, *path, *digest, *rate)
 	}
 	if err != nil {
-		fmt.Println("config:", err)
+		slog.Error("config error", "err", err)
 		os.Exit(1)
 	}
 
 	err = listenAndServe(*bind)
 	if err != nil {
-		fmt.Println("server:", err)
+		slog.Error("server error", "err", err)
 		os.Exit(1)
 	}
 }

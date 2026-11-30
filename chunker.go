@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -90,7 +91,7 @@ func (chunker *Chunker) digestAuthEnabled() bool {
 }
 
 func (chunker *Chunker) Connect() error {
-	fmt.Printf("chunker[%s]: connecting to %s\n", chunker.id, chunker.source)
+	slog.Info("connecting", "chunker", chunker.id, "source", chunker.source)
 
 	req, err := http.NewRequest("GET", chunker.source.String(), nil)
 	if err != nil {
@@ -148,7 +149,7 @@ func (chunker *Chunker) Connect() error {
 func (chunker *Chunker) closeResponse(resp *http.Response) {
 	err := resp.Body.Close()
 	if err != nil {
-		fmt.Printf("chunker[%s]: body close failed: %s\n", chunker.id, err)
+		slog.Error("body close failed", "chunker", chunker.id, "err", err)
 	}
 }
 
@@ -204,7 +205,7 @@ WatchLoop:
 		case <-ticker.C:
 			framesReceived := atomic.SwapInt32(counter, 0)
 			if framesReceived == 0 {
-				fmt.Printf("chunker[%s]: frame timeout\n", chunker.id)
+				slog.Warn("frame timeout", "chunker", chunker.id)
 				chunker.cancel()
 				break WatchLoop
 			}
@@ -215,13 +216,13 @@ WatchLoop:
 }
 
 func (chunker *Chunker) Start(pubChan chan []byte) {
-	fmt.Printf("chunker[%s]: started\n", chunker.id)
+	slog.Info("started", "chunker", chunker.id)
 
 	body := chunker.resp.Body
 	defer func() {
 		err := body.Close()
 		if err != nil {
-			fmt.Printf("chunker[%s]: body close failed: %s\n", chunker.id, err)
+			slog.Error("body close failed", "chunker", chunker.id, "err", err)
 		}
 	}()
 	defer close(pubChan)
@@ -298,14 +299,14 @@ ChunkLoop:
 	chunker.cancel()
 
 	if failure != nil {
-		fmt.Printf("chunker[%s]: failed: %s\n", chunker.id, failure)
+		slog.Error("failed", "chunker", chunker.id, "err", failure)
 	} else {
-		fmt.Printf("chunker[%s]: stopped\n", chunker.id)
+		slog.Info("stopped", "chunker", chunker.id)
 	}
 }
 
 func (chunker *Chunker) Stop() {
-	fmt.Printf("chunker[%s]: stopping\n", chunker.id)
+	slog.Info("stopping", "chunker", chunker.id)
 	close(chunker.stop)
 	chunker.cancel()
 }

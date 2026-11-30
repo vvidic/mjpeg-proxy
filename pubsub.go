@@ -21,6 +21,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -116,13 +117,10 @@ func (pubSub *PubSub) doPublish(data []byte) {
 func (pubSub *PubSub) doSubscribe(s *Subscriber) {
 	pubSub.subscribers[s] = struct{}{}
 
-	fmt.Printf("pubsub[%s]: added subscriber %s (total=%d)\n",
-		pubSub.id, s.RemoteAddr, len(pubSub.subscribers))
-
+	slog.Info("added subscriber", "pubsub", pubSub.id, "remote", s.RemoteAddr, "total", len(pubSub.subscribers))
 	if pubSub.pubChan == nil {
 		if err := pubSub.startChunker(); err != nil {
-			fmt.Printf("pubsub[%s]: failed to start chunker: %s\n",
-				pubSub.id, err)
+			slog.Error("failed to start chunker", "pubsub", pubSub.id, "err", err)
 			pubSub.stopSubscribers()
 		}
 	}
@@ -142,8 +140,7 @@ func (pubSub *PubSub) doUnsubscribe(s *Subscriber) {
 
 	delete(pubSub.subscribers, s)
 
-	fmt.Printf("pubsub[%s]: removed subscriber %s (total=%d)\n",
-		pubSub.id, s.RemoteAddr, len(pubSub.subscribers))
+	slog.Info("removed subscriber", "pubsub", pubSub.id, "remote", s.RemoteAddr, "total", len(pubSub.subscribers))
 
 	if len(pubSub.subscribers) == 0 {
 		if !pubSub.stopTimer.Stop() {
@@ -221,8 +218,7 @@ func (pubSub *PubSub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// prepare response for flushing
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		fmt.Printf("server[%s]: client %s could not be flushed\n",
-			pubSub.id, r.RemoteAddr)
+		slog.Error("client could not be flushed", "server", pubSub.id, "remote", r.RemoteAddr)
 		return
 	}
 
@@ -267,14 +263,14 @@ LOOP:
 		mimeHeader.Set("Content-Length", fmt.Sprintf("%d", len(data)))
 		part, err := mw.CreatePart(mimeHeader)
 		if err != nil {
-			fmt.Printf("server[%s]: part create failed: %s\n", pubSub.id, err)
+			slog.Error("part create failed", "server", pubSub.id, "err", err)
 			return
 		}
 
 		// send image to client
 		_, err = part.Write(data)
 		if err != nil {
-			fmt.Printf("server[%s]: part write failed: %s\n", pubSub.id, err)
+			slog.Error("part write failed", "server", pubSub.id, "err", err)
 			return
 		}
 
@@ -282,13 +278,13 @@ LOOP:
 	}
 
 	if !headersSent && !chunkOk {
-		fmt.Printf("server[%s]: stream failed\n", pubSub.id)
+		slog.Error("stream failed", "server", pubSub.id)
 		http.Error(w, "Stream failed", http.StatusServiceUnavailable)
 		return
 	}
 
 	err = mw.Close()
 	if err != nil {
-		fmt.Printf("server[%s]: mime close failed: %s\n", pubSub.id, err)
+		slog.Error("mime close failed", "server", pubSub.id, "err", err)
 	}
 }
