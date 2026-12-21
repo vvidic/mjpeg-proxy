@@ -33,10 +33,6 @@ import (
 	"time"
 )
 
-var (
-	tcpSendBuffer int
-)
-
 type configSource struct {
 	Source   string
 	Username string
@@ -104,13 +100,15 @@ func loadConfig(filename string, frameTimeout time.Duration, pubSubConfig PubSub
 	return nil
 }
 
-func connStateEvent(conn net.Conn, event http.ConnState) {
-	if event == http.StateActive && tcpSendBuffer > 0 {
-		switch c := conn.(type) {
-		case *net.TCPConn:
-			c.SetWriteBuffer(tcpSendBuffer)
-		case *net.UnixConn:
-			c.SetWriteBuffer(tcpSendBuffer)
+func connStateEvent(tcpSendBuffer int) func(net.Conn, http.ConnState) {
+	return func(conn net.Conn, event http.ConnState) {
+		if event == http.StateActive && tcpSendBuffer > 0 {
+			switch c := conn.(type) {
+			case *net.TCPConn:
+				c.SetWriteBuffer(tcpSendBuffer)
+			case *net.UnixConn:
+				c.SetWriteBuffer(tcpSendBuffer)
+			}
 		}
 	}
 }
@@ -124,7 +122,7 @@ func unixListen(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 
-func listenAndServe(addr string) error {
+func listenAndServe(addr string, tcpSendBuffer int) error {
 	var listener net.Listener
 	var err error
 
@@ -139,7 +137,7 @@ func listenAndServe(addr string) error {
 
 	slog.Info("starting", "server", addr)
 	server := &http.Server{
-		ConnState: connStateEvent,
+		ConnState: connStateEvent(tcpSendBuffer),
 	}
 	return server.Serve(listener)
 }
@@ -156,7 +154,7 @@ func main() {
 	maxprocs := flag.Int("maxprocs", 0, "limit number of CPUs used")
 	frameTimeout := flag.Duration("frametimeout", 60*time.Second, "limit waiting for next frame")
 	stopDelay := flag.Duration("stopduration", 60*time.Second, "follow source after last client")
-	flag.IntVar(&tcpSendBuffer, "sendbuffer", 4096, "limit buffering of frames")
+	tcpSendBuffer := flag.Int("sendbuffer", 4096, "limit buffering of frames")
 	clientHeader := flag.String("clientheader", "", "request header with client address")
 	flag.Parse()
 
@@ -188,7 +186,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	err = listenAndServe(*bind)
+	err = listenAndServe(*bind, *tcpSendBuffer)
 	if err != nil {
 		slog.Error("server error", "err", err)
 		os.Exit(1)
