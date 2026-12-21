@@ -56,10 +56,10 @@ func startSource(mux *http.ServeMux, proxyUrl string, chunkerConfig ChunkerConfi
 	return nil
 }
 
-func loadConfig(mux *http.ServeMux, filename string, frameTimeout time.Duration, pubSubConfig PubSubConfig) error {
+func loadConfig(filename string) ([]configSource, error) {
 	file, err := os.Open(filename)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		err := file.Close()
@@ -72,15 +72,22 @@ func loadConfig(mux *http.ServeMux, filename string, frameTimeout time.Duration,
 	dec := json.NewDecoder(file)
 	err = dec.Decode(&sources)
 	if err != nil && err != io.EOF {
-		return err
+		return nil, err
 	}
 
 	exists := make(map[string]bool)
 	for _, conf := range sources {
 		if exists[conf.Path] {
-			return fmt.Errorf("duplicate proxy path: %s", conf.Path)
+			return nil, fmt.Errorf("duplicate proxy path: %s", conf.Path)
 		}
+		exists[conf.Path] = true
+	}
 
+	return sources, nil
+}
+
+func startSources(mux *http.ServeMux, sources []configSource, frameTimeout time.Duration, pubSubConfig PubSubConfig) error {
+	for _, conf := range sources {
 		chunkerConfig := ChunkerConfig{
 			Source:       conf.Source,
 			Username:     conf.Username,
@@ -89,12 +96,10 @@ func loadConfig(mux *http.ServeMux, filename string, frameTimeout time.Duration,
 			Rate:         conf.Rate,
 			FrameTimeout: frameTimeout,
 		}
-		err = startSource(mux, conf.Path, chunkerConfig, pubSubConfig)
+		err := startSource(mux, conf.Path, chunkerConfig, pubSubConfig)
 		if err != nil {
 			return err
 		}
-
-		exists[conf.Path] = true
 	}
 
 	return nil
@@ -171,7 +176,11 @@ func main() {
 
 	var err error
 	if *sources != "" {
-		err = loadConfig(mux, *sources, *frameTimeout, pubSubConfig)
+		var configSources []configSource
+		configSources, err = loadConfig(*sources)
+		if err == nil {
+			err = startSources(mux, configSources, *frameTimeout, pubSubConfig)
+		}
 	} else {
 		chunkerConfig := ChunkerConfig{
 			Source:       *source,
