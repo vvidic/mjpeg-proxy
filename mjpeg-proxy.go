@@ -42,7 +42,7 @@ type configSource struct {
 	Rate     float64
 }
 
-func startSource(proxyUrl string, chunkerConfig ChunkerConfig, pubSubConfig PubSubConfig) error {
+func startSource(mux *http.ServeMux, proxyUrl string, chunkerConfig ChunkerConfig, pubSubConfig PubSubConfig) error {
 	chunker, err := NewChunker(proxyUrl, chunkerConfig)
 	if err != nil {
 		return fmt.Errorf("chunker[%s]: create failed: %s", proxyUrl, err)
@@ -51,12 +51,12 @@ func startSource(proxyUrl string, chunkerConfig ChunkerConfig, pubSubConfig PubS
 	pubSub.Start()
 
 	slog.Info("serving", "chunker", proxyUrl, "source", chunkerConfig.Source)
-	http.Handle(proxyUrl, pubSub)
+	mux.Handle(proxyUrl, pubSub)
 
 	return nil
 }
 
-func loadConfig(filename string, frameTimeout time.Duration, pubSubConfig PubSubConfig) error {
+func loadConfig(mux *http.ServeMux, filename string, frameTimeout time.Duration, pubSubConfig PubSubConfig) error {
 	file, err := os.Open(filename)
 	if err != nil {
 		return err
@@ -89,7 +89,7 @@ func loadConfig(filename string, frameTimeout time.Duration, pubSubConfig PubSub
 			Rate:         conf.Rate,
 			FrameTimeout: frameTimeout,
 		}
-		err = startSource(conf.Path, chunkerConfig, pubSubConfig)
+		err = startSource(mux, conf.Path, chunkerConfig, pubSubConfig)
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func unixListen(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 
-func listenAndServe(addr string, tcpSendBuffer int) error {
+func listenAndServe(addr string, handler http.Handler, tcpSendBuffer int) error {
 	var listener net.Listener
 	var err error
 
@@ -137,6 +137,7 @@ func listenAndServe(addr string, tcpSendBuffer int) error {
 
 	slog.Info("starting", "server", addr)
 	server := &http.Server{
+		Handler:   handler,
 		ConnState: connStateEvent(tcpSendBuffer),
 	}
 	return server.Serve(listener)
@@ -162,6 +163,7 @@ func main() {
 		runtime.GOMAXPROCS(*maxprocs)
 	}
 
+	mux := http.NewServeMux()
 	pubSubConfig := PubSubConfig{
 		ClientHeader: *clientHeader,
 		StopDelay:    *stopDelay,
@@ -169,7 +171,7 @@ func main() {
 
 	var err error
 	if *sources != "" {
-		err = loadConfig(*sources, *frameTimeout, pubSubConfig)
+		err = loadConfig(mux, *sources, *frameTimeout, pubSubConfig)
 	} else {
 		chunkerConfig := ChunkerConfig{
 			Source:       *source,
@@ -179,14 +181,14 @@ func main() {
 			Rate:         *rate,
 			FrameTimeout: *frameTimeout,
 		}
-		err = startSource(*path, chunkerConfig, pubSubConfig)
+		err = startSource(mux, *path, chunkerConfig, pubSubConfig)
 	}
 	if err != nil {
 		slog.Error("config error", "err", err)
 		os.Exit(1)
 	}
 
-	err = listenAndServe(*bind, *tcpSendBuffer)
+	err = listenAndServe(*bind, mux, *tcpSendBuffer)
 	if err != nil {
 		slog.Error("server error", "err", err)
 		os.Exit(1)
