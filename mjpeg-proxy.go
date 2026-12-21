@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -34,12 +35,13 @@ import (
 )
 
 type configSource struct {
-	Source   string
-	Username string
-	Password string
-	Digest   bool
-	Path     string
-	Rate     float64
+	Source    string
+	sourceURL *url.URL
+	Username  string
+	Password  string
+	Digest    bool
+	Path      string
+	Rate      float64
 }
 
 func startSource(mux *http.ServeMux, proxyUrl string, chunkerConfig ChunkerConfig, pubSubConfig PubSubConfig) error {
@@ -76,13 +78,19 @@ func loadConfig(filename string) ([]configSource, error) {
 	}
 
 	exists := make(map[string]bool)
-	for _, conf := range sources {
+	for i := range sources {
+		conf := &sources[i]
 		if !strings.HasPrefix(conf.Path, "/") {
 			return nil, fmt.Errorf("invalid proxy path: %s", conf.Path)
 		}
 		if exists[conf.Path] {
 			return nil, fmt.Errorf("duplicate proxy path: %s", conf.Path)
 		}
+		sourceUrl, err := parseSourceURL(conf.Source)
+		if err != nil {
+			return nil, fmt.Errorf("invalid source uri for %s: %w", conf.Path, err)
+		}
+		conf.sourceURL = sourceUrl
 		exists[conf.Path] = true
 	}
 
@@ -92,7 +100,7 @@ func loadConfig(filename string) ([]configSource, error) {
 func startSources(mux *http.ServeMux, sources []configSource, frameTimeout time.Duration, pubSubConfig PubSubConfig) error {
 	for _, conf := range sources {
 		chunkerConfig := ChunkerConfig{
-			Source:       conf.Source,
+			Source:       conf.sourceURL,
 			Username:     conf.Username,
 			Password:     conf.Password,
 			Digest:       conf.Digest,
@@ -185,15 +193,19 @@ func main() {
 			err = startSources(mux, configSources, *frameTimeout, pubSubConfig)
 		}
 	} else {
-		chunkerConfig := ChunkerConfig{
-			Source:       *source,
-			Username:     *username,
-			Password:     *password,
-			Digest:       *digest,
-			Rate:         *rate,
-			FrameTimeout: *frameTimeout,
+		var sourceUrl *url.URL
+		sourceUrl, err = parseSourceURL(*source)
+		if err == nil {
+			chunkerConfig := ChunkerConfig{
+				Source:       sourceUrl,
+				Username:     *username,
+				Password:     *password,
+				Digest:       *digest,
+				Rate:         *rate,
+				FrameTimeout: *frameTimeout,
+			}
+			err = startSource(mux, *path, chunkerConfig, pubSubConfig)
 		}
-		err = startSource(mux, *path, chunkerConfig, pubSubConfig)
 	}
 	if err != nil {
 		slog.Error("config error", "err", err)

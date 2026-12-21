@@ -49,7 +49,7 @@ import (
 */
 
 type ChunkerConfig struct {
-	Source       string
+	Source       *url.URL
 	Username     string
 	Password     string
 	Digest       bool
@@ -61,27 +61,34 @@ type ChunkerConfig struct {
 type Chunker struct {
 	id       string
 	config   ChunkerConfig
-	source   *url.URL
 	resp     *http.Response
 	boundary string
 	stop     chan struct{}
 	cancel   context.CancelFunc
 }
 
-func NewChunker(id string, config ChunkerConfig) (*Chunker, error) {
-	chunker := new(Chunker)
-
-	sourceUrl, err := url.Parse(config.Source)
+func parseSourceURL(source string) (*url.URL, error) {
+	sourceUrl, err := url.Parse(source)
 	if err != nil {
 		return nil, err
 	}
-	if !sourceUrl.IsAbs() {
-		return nil, fmt.Errorf("uri is not absolute: %s", config.Source)
+	if sourceUrl.Scheme != "http" && sourceUrl.Scheme != "https" {
+		return nil, fmt.Errorf("unsupported uri scheme: %s", source)
+	}
+	if sourceUrl.Host == "" {
+		return nil, fmt.Errorf("uri missing host: %s", source)
+	}
+	return sourceUrl, nil
+}
+
+func NewChunker(id string, config ChunkerConfig) (*Chunker, error) {
+	if config.Source == nil {
+		return nil, fmt.Errorf("missing source uri")
 	}
 
+	chunker := new(Chunker)
 	chunker.id = id
 	chunker.config = config
-	chunker.source = sourceUrl
 	if chunker.config.Client == nil {
 		chunker.config.Client = &http.Client{}
 	}
@@ -98,9 +105,9 @@ func (chunker *Chunker) digestAuthEnabled() bool {
 }
 
 func (chunker *Chunker) Connect() error {
-	slog.Info("connecting", "chunker", chunker.id, "source", chunker.source)
+	slog.Info("connecting", "chunker", chunker.id, "source", chunker.config.Source)
 
-	req, err := http.NewRequest("GET", chunker.source.String(), nil)
+	req, err := http.NewRequest("GET", chunker.config.Source.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -127,7 +134,7 @@ func (chunker *Chunker) Connect() error {
 		io.Copy(ioutil.Discard, resp.Body)
 		resp.Body.Close()
 		digestAuth := digestAuthBuild(chunker.config.Username, chunker.config.Password,
-			chunker.source.RequestURI(), resp)
+			chunker.config.Source.RequestURI(), resp)
 		req.Header.Set("Authorization", "Digest "+digestAuth)
 		resp, err = chunker.config.Client.Do(req)
 		if err != nil {
