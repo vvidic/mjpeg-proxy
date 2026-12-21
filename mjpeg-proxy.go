@@ -35,7 +35,6 @@ import (
 
 var (
 	clientHeader  string
-	frameTimeout  time.Duration
 	stopDelay     time.Duration
 	tcpSendBuffer int
 )
@@ -49,21 +48,21 @@ type configSource struct {
 	Rate     float64
 }
 
-func startSource(source, username, password, proxyUrl string, digest bool, rate float64) error {
-	chunker, err := NewChunker(proxyUrl, source, username, password, digest, rate)
+func startSource(proxyUrl string, chunkerConfig ChunkerConfig) error {
+	chunker, err := NewChunker(proxyUrl, chunkerConfig)
 	if err != nil {
 		return fmt.Errorf("chunker[%s]: create failed: %s", proxyUrl, err)
 	}
 	pubSub := NewPubSub(proxyUrl, chunker)
 	pubSub.Start()
 
-	slog.Info("serving", "chunker", proxyUrl, "source", source)
+	slog.Info("serving", "chunker", proxyUrl, "source", chunkerConfig.Source)
 	http.Handle(proxyUrl, pubSub)
 
 	return nil
 }
 
-func loadConfig(filename string) error {
+func loadConfig(filename string, frameTimeout time.Duration) error {
 	file, err := os.Open(filename)
 	if err != nil {
 		return err
@@ -88,7 +87,15 @@ func loadConfig(filename string) error {
 			return fmt.Errorf("duplicate proxy path: %s", conf.Path)
 		}
 
-		err = startSource(conf.Source, conf.Username, conf.Password, conf.Path, conf.Digest, conf.Rate)
+		chunkerConfig := ChunkerConfig{
+			Source:       conf.Source,
+			Username:     conf.Username,
+			Password:     conf.Password,
+			Digest:       conf.Digest,
+			Rate:         conf.Rate,
+			FrameTimeout: frameTimeout,
+		}
+		err = startSource(conf.Path, chunkerConfig)
 		if err != nil {
 			return err
 		}
@@ -149,7 +156,7 @@ func main() {
 	path := flag.String("path", "/", "proxy serving path")
 	rate := flag.Float64("rate", 0, "limit output frame rate")
 	maxprocs := flag.Int("maxprocs", 0, "limit number of CPUs used")
-	flag.DurationVar(&frameTimeout, "frametimeout", 60*time.Second, "limit waiting for next frame")
+	frameTimeout := flag.Duration("frametimeout", 60*time.Second, "limit waiting for next frame")
 	flag.DurationVar(&stopDelay, "stopduration", 60*time.Second, "follow source after last client")
 	flag.IntVar(&tcpSendBuffer, "sendbuffer", 4096, "limit buffering of frames")
 	flag.StringVar(&clientHeader, "clientheader", "", "request header with client address")
@@ -161,9 +168,17 @@ func main() {
 
 	var err error
 	if *sources != "" {
-		err = loadConfig(*sources)
+		err = loadConfig(*sources, *frameTimeout)
 	} else {
-		err = startSource(*source, *username, *password, *path, *digest, *rate)
+		chunkerConfig := ChunkerConfig{
+			Source:       *source,
+			Username:     *username,
+			Password:     *password,
+			Digest:       *digest,
+			Rate:         *rate,
+			FrameTimeout: *frameTimeout,
+		}
+		err = startSource(*path, chunkerConfig)
 	}
 	if err != nil {
 		slog.Error("config error", "err", err)

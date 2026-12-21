@@ -48,46 +48,49 @@ import (
    JPEG data...
 */
 
+type ChunkerConfig struct {
+	Source       string
+	Username     string
+	Password     string
+	Digest       bool
+	Rate         float64
+	FrameTimeout time.Duration
+}
+
 type Chunker struct {
 	id       string
+	config   ChunkerConfig
 	source   *url.URL
-	username string
-	password string
-	digest   bool
 	resp     *http.Response
 	boundary string
 	stop     chan struct{}
-	rate     float64
 	cancel   context.CancelFunc
 }
 
-func NewChunker(id, source, username, password string, digest bool, rate float64) (*Chunker, error) {
+func NewChunker(id string, config ChunkerConfig) (*Chunker, error) {
 	chunker := new(Chunker)
 
-	sourceUrl, err := url.Parse(source)
+	sourceUrl, err := url.Parse(config.Source)
 	if err != nil {
 		return nil, err
 	}
 	if !sourceUrl.IsAbs() {
-		return nil, fmt.Errorf("uri is not absolute: %s", source)
+		return nil, fmt.Errorf("uri is not absolute: %s", config.Source)
 	}
 
 	chunker.id = id
+	chunker.config = config
 	chunker.source = sourceUrl
-	chunker.username = username
-	chunker.password = password
-	chunker.digest = digest
-	chunker.rate = rate
 
 	return chunker, nil
 }
 
 func (chunker *Chunker) basicAuthEnabled() bool {
-	return chunker.username != "" && chunker.password != "" && !chunker.digest
+	return chunker.config.Username != "" && chunker.config.Password != "" && !chunker.config.Digest
 }
 
 func (chunker *Chunker) digestAuthEnabled() bool {
-	return chunker.username != "" && chunker.password != "" && chunker.digest
+	return chunker.config.Username != "" && chunker.config.Password != "" && chunker.config.Digest
 }
 
 func (chunker *Chunker) Connect() error {
@@ -108,7 +111,7 @@ func (chunker *Chunker) Connect() error {
 	}()
 
 	if chunker.basicAuthEnabled() {
-		req.SetBasicAuth(chunker.username, chunker.password)
+		req.SetBasicAuth(chunker.config.Username, chunker.config.Password)
 	}
 
 	client := &http.Client{}
@@ -120,7 +123,7 @@ func (chunker *Chunker) Connect() error {
 	if chunker.digestAuthEnabled() && digestAuthRequested(resp) {
 		io.Copy(ioutil.Discard, resp.Body)
 		resp.Body.Close()
-		digestAuth := digestAuthBuild(chunker.username, chunker.password,
+		digestAuth := digestAuthBuild(chunker.config.Username, chunker.config.Password,
 			chunker.source.RequestURI(), resp)
 		req.Header.Set("Authorization", "Digest "+digestAuth)
 		resp, err = client.Do(req)
@@ -232,14 +235,14 @@ func (chunker *Chunker) Start(pubChan chan []byte) {
 
 	var ticker *time.Ticker
 	firstFrame := true
-	if chunker.rate > 0 {
-		interval := float64(time.Second) / chunker.rate
+	if chunker.config.Rate > 0 {
+		interval := float64(time.Second) / chunker.config.Rate
 		ticker = time.NewTicker(time.Duration(interval))
 	}
 
 	var frameCounter int32
-	if frameTimeout > 0 {
-		go chunker.watcher(frameTimeout, &frameCounter)
+	if chunker.config.FrameTimeout > 0 {
+		go chunker.watcher(chunker.config.FrameTimeout, &frameCounter)
 	}
 
 ChunkLoop:
