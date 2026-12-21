@@ -77,6 +77,9 @@ func loadConfig(filename string) ([]configSource, error) {
 
 	exists := make(map[string]bool)
 	for _, conf := range sources {
+		if !strings.HasPrefix(conf.Path, "/") {
+			return nil, fmt.Errorf("invalid proxy path: %s", conf.Path)
+		}
 		if exists[conf.Path] {
 			return nil, fmt.Errorf("duplicate proxy path: %s", conf.Path)
 		}
