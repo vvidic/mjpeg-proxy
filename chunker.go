@@ -301,7 +301,7 @@ ChunkLoop:
 	}
 	chunker.cancel()
 
-	if failure != nil {
+	if failure != nil && chunker.Started() {
 		slog.Error("failed", "chunker", chunker.id, "err", failure)
 	} else {
 		slog.Info("stopped", "chunker", chunker.id)
