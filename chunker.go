@@ -55,6 +55,7 @@ type ChunkerConfig struct {
 	Digest       bool
 	Rate         float64
 	FrameTimeout time.Duration
+	Client       *http.Client
 }
 
 type Chunker struct {
@@ -81,6 +82,9 @@ func NewChunker(id string, config ChunkerConfig) (*Chunker, error) {
 	chunker.id = id
 	chunker.config = config
 	chunker.source = sourceUrl
+	if chunker.config.Client == nil {
+		chunker.config.Client = &http.Client{}
+	}
 
 	return chunker, nil
 }
@@ -114,8 +118,7 @@ func (chunker *Chunker) Connect() error {
 		req.SetBasicAuth(chunker.config.Username, chunker.config.Password)
 	}
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := chunker.config.Client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -126,7 +129,7 @@ func (chunker *Chunker) Connect() error {
 		digestAuth := digestAuthBuild(chunker.config.Username, chunker.config.Password,
 			chunker.source.RequestURI(), resp)
 		req.Header.Set("Authorization", "Digest "+digestAuth)
-		resp, err = client.Do(req)
+		resp, err = chunker.config.Client.Do(req)
 		if err != nil {
 			return err
 		}
