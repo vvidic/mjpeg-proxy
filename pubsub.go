@@ -35,8 +35,14 @@ type Subscriber struct {
 	ChunkChannel chan []byte
 }
 
+type PubSubConfig struct {
+	ClientHeader string
+	StopDelay    time.Duration
+}
+
 type PubSub struct {
 	id          string
+	config      PubSubConfig
 	chunker     *Chunker
 	pubChan     chan []byte
 	subChan     chan *Subscriber
@@ -54,10 +60,11 @@ func NewSubscriber(client string) *Subscriber {
 	return sub
 }
 
-func NewPubSub(id string, chunker *Chunker) *PubSub {
+func NewPubSub(id string, chunker *Chunker, config PubSubConfig) *PubSub {
 	pubSub := new(PubSub)
 
 	pubSub.id = id
+	pubSub.config = config
 	pubSub.chunker = chunker
 	pubSub.subChan = make(chan *Subscriber)
 	pubSub.unsubChan = make(chan *Subscriber)
@@ -149,7 +156,7 @@ func (pubSub *PubSub) doUnsubscribe(s *Subscriber) {
 			default:
 			}
 		}
-		pubSub.stopTimer.Reset(stopDelay)
+		pubSub.stopTimer.Reset(pubSub.config.StopDelay)
 	}
 }
 
@@ -177,11 +184,11 @@ func (pubSub *PubSub) stopChunker() {
 	pubSub.pubChan = nil
 }
 
-func clientAddress(r *http.Request) string {
+func (pubSub *PubSub) clientAddress(r *http.Request) string {
 	client := r.RemoteAddr
 
-	if clientHeader != "" {
-		header := r.Header.Get(clientHeader)
+	if pubSub.config.ClientHeader != "" {
+		header := r.Header.Get(pubSub.config.ClientHeader)
 		hosts := strings.Split(header, ",")
 		if hosts[0] != "" {
 			client = hosts[0]
@@ -223,7 +230,7 @@ func (pubSub *PubSub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// subscribe to new chunks
-	sub := NewSubscriber(clientAddress(r))
+	sub := NewSubscriber(pubSub.clientAddress(r))
 	pubSub.Subscribe(sub)
 	defer pubSub.Unsubscribe(sub)
 

@@ -34,8 +34,6 @@ import (
 )
 
 var (
-	clientHeader  string
-	stopDelay     time.Duration
 	tcpSendBuffer int
 )
 
@@ -48,12 +46,12 @@ type configSource struct {
 	Rate     float64
 }
 
-func startSource(proxyUrl string, chunkerConfig ChunkerConfig) error {
+func startSource(proxyUrl string, chunkerConfig ChunkerConfig, pubSubConfig PubSubConfig) error {
 	chunker, err := NewChunker(proxyUrl, chunkerConfig)
 	if err != nil {
 		return fmt.Errorf("chunker[%s]: create failed: %s", proxyUrl, err)
 	}
-	pubSub := NewPubSub(proxyUrl, chunker)
+	pubSub := NewPubSub(proxyUrl, chunker, pubSubConfig)
 	pubSub.Start()
 
 	slog.Info("serving", "chunker", proxyUrl, "source", chunkerConfig.Source)
@@ -62,7 +60,7 @@ func startSource(proxyUrl string, chunkerConfig ChunkerConfig) error {
 	return nil
 }
 
-func loadConfig(filename string, frameTimeout time.Duration) error {
+func loadConfig(filename string, frameTimeout time.Duration, pubSubConfig PubSubConfig) error {
 	file, err := os.Open(filename)
 	if err != nil {
 		return err
@@ -95,7 +93,7 @@ func loadConfig(filename string, frameTimeout time.Duration) error {
 			Rate:         conf.Rate,
 			FrameTimeout: frameTimeout,
 		}
-		err = startSource(conf.Path, chunkerConfig)
+		err = startSource(conf.Path, chunkerConfig, pubSubConfig)
 		if err != nil {
 			return err
 		}
@@ -157,18 +155,23 @@ func main() {
 	rate := flag.Float64("rate", 0, "limit output frame rate")
 	maxprocs := flag.Int("maxprocs", 0, "limit number of CPUs used")
 	frameTimeout := flag.Duration("frametimeout", 60*time.Second, "limit waiting for next frame")
-	flag.DurationVar(&stopDelay, "stopduration", 60*time.Second, "follow source after last client")
+	stopDelay := flag.Duration("stopduration", 60*time.Second, "follow source after last client")
 	flag.IntVar(&tcpSendBuffer, "sendbuffer", 4096, "limit buffering of frames")
-	flag.StringVar(&clientHeader, "clientheader", "", "request header with client address")
+	clientHeader := flag.String("clientheader", "", "request header with client address")
 	flag.Parse()
 
 	if *maxprocs > 0 {
 		runtime.GOMAXPROCS(*maxprocs)
 	}
 
+	pubSubConfig := PubSubConfig{
+		ClientHeader: *clientHeader,
+		StopDelay:    *stopDelay,
+	}
+
 	var err error
 	if *sources != "" {
-		err = loadConfig(*sources, *frameTimeout)
+		err = loadConfig(*sources, *frameTimeout, pubSubConfig)
 	} else {
 		chunkerConfig := ChunkerConfig{
 			Source:       *source,
@@ -178,7 +181,7 @@ func main() {
 			Rate:         *rate,
 			FrameTimeout: *frameTimeout,
 		}
-		err = startSource(*path, chunkerConfig)
+		err = startSource(*path, chunkerConfig, pubSubConfig)
 	}
 	if err != nil {
 		slog.Error("config error", "err", err)
