@@ -60,7 +60,7 @@ func NewSubscriber(client string) *Subscriber {
 	sub := new(Subscriber)
 
 	sub.RemoteAddr = client
-	sub.ChunkChannel = make(chan []byte)
+	sub.ChunkChannel = make(chan []byte, 1)
 
 	return sub
 }
@@ -150,8 +150,16 @@ func (pubSub *PubSub) loop() {
 func (pubSub *PubSub) doPublish(data []byte) {
 	for s := range pubSub.subscribers {
 		select {
-		case s.ChunkChannel <- data: // try to send
-		default: // or skip this frame
+		case s.ChunkChannel <- data: // buffer was empty
+		default: // buffer full: drop stale frame and keep latest
+			select {
+			case <-s.ChunkChannel:
+			default:
+			}
+			select {
+			case s.ChunkChannel <- data:
+			default:
+			}
 		}
 	}
 }
