@@ -27,6 +27,7 @@ import (
 	"net/textproto"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,6 +48,10 @@ type PubSub struct {
 	pubChan     chan []byte
 	subChan     chan *Subscriber
 	unsubChan   chan *Subscriber
+	stopChan    chan struct{}
+	doneChan    chan struct{}
+	stopOnce    sync.Once
+	chunkerWg   sync.WaitGroup
 	subscribers map[*Subscriber]struct{}
 	stopTimer   *time.Timer
 }
@@ -68,6 +73,8 @@ func NewPubSub(id string, chunker *Chunker, config PubSubConfig) *PubSub {
 	pubSub.chunker = chunker
 	pubSub.subChan = make(chan *Subscriber)
 	pubSub.unsubChan = make(chan *Subscriber)
+	pubSub.stopChan = make(chan struct{})
+	pubSub.doneChan = make(chan struct{})
 	pubSub.subscribers = make(map[*Subscriber]struct{})
 	pubSub.stopTimer = time.NewTimer(0)
 	<-pubSub.stopTimer.C
@@ -79,15 +86,31 @@ func (pubSub *PubSub) Start() {
 	go pubSub.loop()
 }
 
-func (pubSub *PubSub) Subscribe(s *Subscriber) {
-	pubSub.subChan <- s
+func (pubSub *PubSub) Stop() {
+	pubSub.stopOnce.Do(func() {
+		close(pubSub.stopChan)
+	})
+	<-pubSub.doneChan
+}
+
+func (pubSub *PubSub) Subscribe(s *Subscriber) bool {
+	select {
+	case pubSub.subChan <- s:
+		return true
+	case <-pubSub.stopChan:
+		return false
+	}
 }
 
 func (pubSub *PubSub) Unsubscribe(s *Subscriber) {
-	pubSub.unsubChan <- s
+	select {
+	case pubSub.unsubChan <- s:
+	case <-pubSub.stopChan:
+	}
 }
 
 func (pubSub *PubSub) loop() {
+	defer close(pubSub.doneChan)
 	for {
 		select {
 		case data, ok := <-pubSub.pubChan:
@@ -108,6 +131,18 @@ func (pubSub *PubSub) loop() {
 			if len(pubSub.subscribers) == 0 {
 				pubSub.stopChunker()
 			}
+
+		case <-pubSub.stopChan:
+			if !pubSub.stopTimer.Stop() {
+				select {
+				case <-pubSub.stopTimer.C:
+				default:
+				}
+			}
+			pubSub.stopChunker()
+			pubSub.stopSubscribers()
+			pubSub.chunkerWg.Wait()
+			return
 		}
 	}
 }
@@ -170,8 +205,13 @@ func (pubSub *PubSub) startChunker() error {
 		return err
 	}
 
-	pubSub.pubChan = make(chan []byte)
-	go pubSub.chunker.Start(pubSub.pubChan)
+	pubChan := make(chan []byte)
+	pubSub.pubChan = pubChan
+	pubSub.chunkerWg.Add(1)
+	go func() {
+		defer pubSub.chunkerWg.Done()
+		pubSub.chunker.Start(pubChan)
+	}()
 
 	return nil
 }
@@ -231,7 +271,10 @@ func (pubSub *PubSub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// subscribe to new chunks
 	sub := NewSubscriber(pubSub.clientAddress(r))
-	pubSub.Subscribe(sub)
+	if !pubSub.Subscribe(sub) {
+		http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	defer pubSub.Unsubscribe(sub)
 
 	mw := multipart.NewWriter(w)

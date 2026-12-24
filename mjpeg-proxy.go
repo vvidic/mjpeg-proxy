@@ -20,7 +20,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -29,8 +31,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -44,10 +48,10 @@ type configSource struct {
 	Rate      float64
 }
 
-func startSource(mux *http.ServeMux, proxyUrl string, chunkerConfig ChunkerConfig, pubSubConfig PubSubConfig) error {
+func startSource(mux *http.ServeMux, proxyUrl string, chunkerConfig ChunkerConfig, pubSubConfig PubSubConfig) (*PubSub, error) {
 	chunker, err := NewChunker(proxyUrl, chunkerConfig)
 	if err != nil {
-		return fmt.Errorf("chunker[%s]: create failed: %s", proxyUrl, err)
+		return nil, fmt.Errorf("chunker[%s]: create failed: %s", proxyUrl, err)
 	}
 	pubSub := NewPubSub(proxyUrl, chunker, pubSubConfig)
 	pubSub.Start()
@@ -55,7 +59,7 @@ func startSource(mux *http.ServeMux, proxyUrl string, chunkerConfig ChunkerConfi
 	slog.Info("serving", "chunker", proxyUrl, "source", chunkerConfig.Source)
 	mux.Handle(proxyUrl, pubSub)
 
-	return nil
+	return pubSub, nil
 }
 
 func loadConfig(filename string) ([]configSource, error) {
@@ -97,7 +101,8 @@ func loadConfig(filename string) ([]configSource, error) {
 	return sources, nil
 }
 
-func startSources(mux *http.ServeMux, sources []configSource, frameTimeout time.Duration, pubSubConfig PubSubConfig) error {
+func startSources(mux *http.ServeMux, sources []configSource, frameTimeout time.Duration, pubSubConfig PubSubConfig) ([]*PubSub, error) {
+	pubSubs := make([]*PubSub, 0, len(sources))
 	for _, conf := range sources {
 		chunkerConfig := ChunkerConfig{
 			Source:       conf.sourceURL,
@@ -107,13 +112,17 @@ func startSources(mux *http.ServeMux, sources []configSource, frameTimeout time.
 			Rate:         conf.Rate,
 			FrameTimeout: frameTimeout,
 		}
-		err := startSource(mux, conf.Path, chunkerConfig, pubSubConfig)
+		pubSub, err := startSource(mux, conf.Path, chunkerConfig, pubSubConfig)
 		if err != nil {
-			return err
+			for _, ps := range pubSubs {
+				ps.Stop()
+			}
+			return nil, err
 		}
+		pubSubs = append(pubSubs, pubSub)
 	}
 
-	return nil
+	return pubSubs, nil
 }
 
 func connStateEvent(tcpSendBuffer int) func(net.Conn, http.ConnState) {
@@ -138,17 +147,26 @@ func unixListen(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 
-func listenAndServe(addr string, handler http.Handler, tcpSendBuffer int) error {
+func listenAndServe(ctx context.Context, addr string, handler http.Handler, tcpSendBuffer int, shutdownTimeout time.Duration, shutdown func()) error {
 	var listener net.Listener
+	var socketPath string
 	var err error
 
 	if strings.HasPrefix(addr, "unix:") {
-		listener, err = unixListen(strings.TrimPrefix(addr, "unix:"))
+		socketPath = strings.TrimPrefix(addr, "unix:")
+		listener, err = unixListen(socketPath)
 	} else {
 		listener, err = net.Listen("tcp", addr)
 	}
 	if err != nil {
 		return err
+	}
+	if socketPath != "" {
+		defer func() {
+			if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Error("socket remove failed", "path", socketPath, "err", err)
+			}
+		}()
 	}
 
 	slog.Info("starting", "server", addr)
@@ -156,7 +174,38 @@ func listenAndServe(addr string, handler http.Handler, tcpSendBuffer int) error 
 		Handler:   handler,
 		ConnState: connStateEvent(tcpSendBuffer),
 	}
-	return server.Serve(listener)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- server.Serve(listener)
+	}()
+
+	select {
+	case err = <-errCh:
+		if shutdown != nil {
+			shutdown()
+		}
+		return err
+	case <-ctx.Done():
+		slog.Info("shutting down", "server", addr)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+
+		shutdownErr := make(chan error, 1)
+		go func() {
+			shutdownErr <- server.Shutdown(shutdownCtx)
+		}()
+
+		if shutdown != nil {
+			shutdown()
+		}
+
+		err = <-shutdownErr
+		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return serveErr
+		}
+		return err
+	}
 }
 
 func main() {
@@ -171,6 +220,7 @@ func main() {
 	maxprocs := flag.Int("maxprocs", 0, "limit number of CPUs used")
 	frameTimeout := flag.Duration("frametimeout", 60*time.Second, "limit waiting for next frame")
 	stopDelay := flag.Duration("stopduration", 60*time.Second, "follow source after last client")
+	shutdownTimeout := flag.Duration("shutdowntimeout", 5*time.Second, "limit waiting for graceful shutdown")
 	tcpSendBuffer := flag.Int("sendbuffer", 4096, "limit buffering of frames")
 	clientHeader := flag.String("clientheader", "", "request header with client address")
 	flag.Parse()
@@ -185,12 +235,13 @@ func main() {
 		StopDelay:    *stopDelay,
 	}
 
+	var pubSubs []*PubSub
 	var err error
 	if *sources != "" {
 		var configSources []configSource
 		configSources, err = loadConfig(*sources)
 		if err == nil {
-			err = startSources(mux, configSources, *frameTimeout, pubSubConfig)
+			pubSubs, err = startSources(mux, configSources, *frameTimeout, pubSubConfig)
 		}
 	} else {
 		var sourceUrl *url.URL
@@ -204,7 +255,11 @@ func main() {
 				Rate:         *rate,
 				FrameTimeout: *frameTimeout,
 			}
-			err = startSource(mux, *path, chunkerConfig, pubSubConfig)
+			var pubSub *PubSub
+			pubSub, err = startSource(mux, *path, chunkerConfig, pubSubConfig)
+			if err == nil {
+				pubSubs = []*PubSub{pubSub}
+			}
 		}
 	}
 	if err != nil {
@@ -212,7 +267,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	err = listenAndServe(*bind, mux, *tcpSendBuffer)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	shutdown := func() {
+		for _, ps := range pubSubs {
+			ps.Stop()
+		}
+	}
+
+	err = listenAndServe(ctx, *bind, mux, *tcpSendBuffer, *shutdownTimeout, shutdown)
 	if err != nil {
 		slog.Error("server error", "err", err)
 		os.Exit(1)
