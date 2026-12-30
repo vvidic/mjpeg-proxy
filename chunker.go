@@ -211,7 +211,7 @@ func (chunker *Chunker) GetHeader() http.Header {
 	return chunker.resp.Header
 }
 
-func (chunker *Chunker) watcher(timeout time.Duration, counter *int32) {
+func (chunker *Chunker) watcher(timeout time.Duration, counter *int32, stop chan struct{}, cancel context.CancelFunc) {
 	ticker := time.NewTicker(timeout)
 	defer ticker.Stop()
 
@@ -222,10 +222,10 @@ WatchLoop:
 			framesReceived := atomic.SwapInt32(counter, 0)
 			if framesReceived == 0 {
 				slog.Warn("frame timeout", "chunker", chunker.id)
-				chunker.cancel()
+				cancel()
 				break WatchLoop
 			}
-		case <-chunker.stop:
+		case <-stop:
 			break WatchLoop
 		}
 	}
@@ -235,6 +235,9 @@ func (chunker *Chunker) Start(pubChan chan []byte) {
 	slog.Info("started", "chunker", chunker.id)
 
 	body := chunker.resp.Body
+	boundary := chunker.boundary
+	stop := chunker.stop
+	cancel := chunker.cancel
 	defer func() {
 		err := body.Close()
 		if err != nil {
@@ -244,7 +247,7 @@ func (chunker *Chunker) Start(pubChan chan []byte) {
 	defer close(pubChan)
 
 	var failure error
-	mr := multipart.NewReader(body, chunker.boundary)
+	mr := multipart.NewReader(body, boundary)
 
 	var ticker *time.Ticker
 	firstFrame := true
@@ -255,7 +258,7 @@ func (chunker *Chunker) Start(pubChan chan []byte) {
 
 	var frameCounter int32
 	if chunker.config.FrameTimeout > 0 {
-		go chunker.watcher(chunker.config.FrameTimeout, &frameCounter)
+		go chunker.watcher(chunker.config.FrameTimeout, &frameCounter, stop, cancel)
 	}
 
 ChunkLoop:
@@ -288,7 +291,7 @@ ChunkLoop:
 		}
 
 		select { // check for stop
-		case <-chunker.stop:
+		case <-stop:
 			break ChunkLoop
 		default:
 		}
@@ -304,7 +307,7 @@ ChunkLoop:
 		firstFrame = false
 		select {
 		case pubChan <- data:
-		case <-chunker.stop:
+		case <-stop:
 			break ChunkLoop
 		}
 	}
@@ -312,9 +315,16 @@ ChunkLoop:
 	if ticker != nil {
 		ticker.Stop()
 	}
-	chunker.cancel()
+	cancel()
 
-	if failure != nil && chunker.Started() {
+	stopped := false
+	select {
+	case <-stop:
+		stopped = true
+	default:
+	}
+
+	if failure != nil && !stopped {
 		slog.Error("failed", "chunker", chunker.id, "err", failure)
 	} else {
 		slog.Info("stopped", "chunker", chunker.id)

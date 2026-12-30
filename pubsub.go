@@ -229,6 +229,7 @@ func (pubSub *PubSub) stopChunker() {
 		pubSub.chunker.Stop()
 	}
 
+	pubSub.chunkerWg.Wait()
 	pubSub.pubChan = nil
 }
 
