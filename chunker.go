@@ -201,7 +201,7 @@ func getBoundary(resp *http.Response) (string, error) {
 		return "", fmt.Errorf("unexpected media type: %s", contentType)
 	}
 
-	boundary := params["boundary"]
+	boundary := strings.TrimPrefix(params["boundary"], "--")
 	if boundary == "" {
 		return "", fmt.Errorf("boundary not found: %s", contentType)
 	}
