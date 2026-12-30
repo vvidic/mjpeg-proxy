@@ -133,8 +133,11 @@ func (chunker *Chunker) Connect() error {
 	if chunker.digestAuthEnabled() && digestAuthRequested(resp) {
 		io.Copy(ioutil.Discard, resp.Body)
 		resp.Body.Close()
-		digestAuth := digestAuthBuild(chunker.config.Username, chunker.config.Password,
+		digestAuth, err := digestAuthBuild(chunker.config.Username, chunker.config.Password,
 			chunker.config.Source.RequestURI(), resp)
+		if err != nil {
+			return err
+		}
 		req.Header.Set("Authorization", "Digest "+digestAuth)
 		resp, err = chunker.config.Client.Do(req)
 		if err != nil {

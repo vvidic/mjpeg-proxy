@@ -33,21 +33,127 @@ func digestAuthRequested(resp *http.Response) bool {
 		strings.HasPrefix(resp.Header.Get("WWW-Authenticate"), "Digest ")
 }
 
-func digestAuthBuild(username, password, uri string, resp *http.Response) string {
-	auth := strings.TrimPrefix(resp.Header.Get("WWW-Authenticate"), "Digest ")
-	authMap := make(map[string]string)
-	authQop := false
-	for _, part := range strings.Split(auth, ",") {
-		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
-		key := kv[0]
-		val := strings.Trim(kv[1], `"`)
-		authMap[key] = val
-		if key == "qop" {
-			for _, qop := range strings.Split(val, ",") {
-				if qop == "auth" {
-					authQop = true
+func parseDigestChallenge(header string) (map[string]string, error) {
+	if !strings.HasPrefix(header, "Digest ") {
+		return nil, fmt.Errorf("invalid digest challenge scheme")
+	}
+
+	s := strings.TrimPrefix(header, "Digest ")
+	params := make(map[string]string)
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == ',' {
+			i++
+			continue
+		}
+
+		keyStart := i
+		for i < len(s) && s[i] != '=' && s[i] != ',' && s[i] != ' ' && s[i] != '\t' && s[i] != '"' {
+			i++
+		}
+		key := s[keyStart:i]
+		if key == "" {
+			return nil, fmt.Errorf("invalid digest challenge: empty parameter name")
+		}
+
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) || s[i] != '=' {
+			return nil, fmt.Errorf("invalid digest challenge: missing '=' for parameter %q", key)
+		}
+		i++ // consume '='
+
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			return nil, fmt.Errorf("invalid digest challenge: missing value for parameter %q", key)
+		}
+
+		var val string
+		if s[i] == '"' {
+			i++ // consume opening quote
+			var b strings.Builder
+			closed := false
+			for i < len(s) {
+				if s[i] == '\\' {
+					i++
+					if i >= len(s) {
+						return nil, fmt.Errorf("invalid digest challenge: dangling escape in parameter %q", key)
+					}
+					b.WriteByte(s[i])
+					i++
+					continue
+				}
+				if s[i] == '"' {
+					i++ // consume closing quote
+					closed = true
 					break
 				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if !closed {
+				return nil, fmt.Errorf("invalid digest challenge: unterminated quoted string for parameter %q", key)
+			}
+			val = b.String()
+		} else {
+			valStart := i
+			for i < len(s) && s[i] != ',' && s[i] != ' ' && s[i] != '\t' && s[i] != '"' {
+				i++
+			}
+			val = s[valStart:i]
+			if val == "" {
+				return nil, fmt.Errorf("invalid digest challenge: empty value for parameter %q", key)
+			}
+		}
+
+		params[strings.ToLower(key)] = val
+
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i < len(s) {
+			if s[i] != ',' {
+				return nil, fmt.Errorf("invalid digest challenge: expected ',' after parameter %q", key)
+			}
+			i++ // consume ','
+		}
+	}
+
+	if len(params) == 0 {
+		return nil, fmt.Errorf("invalid digest challenge: no parameters")
+	}
+
+	return params, nil
+}
+
+func digestAuthBuild(username, password, uri string, resp *http.Response) (string, error) {
+	authMap, err := parseDigestChallenge(resp.Header.Get("WWW-Authenticate"))
+	if err != nil {
+		return "", err
+	}
+
+	if _, ok := authMap["realm"]; !ok {
+		return "", fmt.Errorf("invalid digest challenge: missing realm")
+	}
+	if authMap["nonce"] == "" {
+		return "", fmt.Errorf("invalid digest challenge: missing nonce")
+	}
+
+	authQop := false
+	if qopVal, ok := authMap["qop"]; ok {
+		for _, qop := range strings.Split(qopVal, ",") {
+			if strings.TrimSpace(qop) == "auth" {
+				authQop = true
+				break
 			}
 		}
 	}
@@ -88,5 +194,5 @@ func digestAuthBuild(username, password, uri string, resp *http.Response) string
 		result += fmt.Sprintf(`, opaque="%s"`, opaque)
 	}
 
-	return result
+	return result, nil
 }
