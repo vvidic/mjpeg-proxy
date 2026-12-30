@@ -112,11 +112,12 @@ func (chunker *Chunker) Connect() error {
 		return err
 	}
 
+	connected := false
 	ctx, cancel := context.WithCancel(context.Background())
 	req = req.WithContext(ctx)
 	chunker.cancel = cancel
 	defer func() {
-		if chunker.stop == nil { // connection failed
+		if !connected {
 			cancel()
 		}
 	}()
@@ -159,6 +160,7 @@ func (chunker *Chunker) Connect() error {
 	chunker.resp = resp
 	chunker.boundary = boundary
 	chunker.stop = make(chan struct{})
+	connected = true
 	return nil
 }
 
